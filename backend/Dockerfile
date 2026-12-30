@@ -1,31 +1,32 @@
 FROM python:3.12-slim
 
-# 设置工作目录
 WORKDIR /app
 
 # 替换 Debian 软件源为清华镜像（加速国内下载）
 RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources
 
 # 安装系统依赖
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     default-libmysqlclient-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# 复制依赖文件
 COPY requirements.txt .
-
-# 安装 Python 依赖
 RUN pip install --no-cache-dir -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 
-# 复制应用代码
 COPY . .
 
-# 创建上传目录
-RUN mkdir -p uploads
+# 非 root 运行。注意：已有 upload_data 卷若为 root 所有，
+# 升级前需在服务器上 chown 卷内文件给 appuser（uid 10001），否则上传会失败。
+RUN groupadd -g 10001 appuser \
+    && useradd -u 10001 -g appuser -d /app -s /usr/sbin/nologin appuser \
+    && mkdir -p uploads \
+    && chown -R appuser:appuser /app
+USER appuser
 
-# 暴露端口
 EXPOSE 8000
 
-# 启动命令
+HEALTHCHECK --interval=15s --timeout=5s --retries=5 --start-period=20s \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)"
+
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

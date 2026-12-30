@@ -1,5 +1,7 @@
+import hmac
 import logging
-from fastapi import APIRouter, Depends, HTTPException
+import os
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 from database import get_db
 from models.user import User
@@ -57,8 +59,9 @@ def generate_magazine(
     if success:
         raise HTTPException(400, "本月月刊已生成，不可重复生成")
 
-    # 统计失败次数
-    failed_count = sum(1 for m in existing_list if m.status == "failed")
+    # 统计已尝试次数：失败记录会被删除重建，必须用 generate_count 累计，
+    # 不能只数当前失败行数（否则每次重试都重置计数、绕过 3 次上限）。
+    failed_count = max((m.generate_count or 0 for m in existing_list), default=0)
     if failed_count >= 3:
         raise HTTPException(400, "已尝试 3 次均失败，本月无法再生成")
 
@@ -99,15 +102,37 @@ def generate_magazine(
         raise HTTPException(500, "生成月刊失败，请稍后重试")
 
 
-@router.post("/auto-generate")
+def require_internal_token(
+    x_internal_token: str | None = Header(None, alias="X-Internal-Token"),
+    authorization: str | None = Header(None),
+) -> None:
+    """内部任务鉴权：需配置 INTERNAL_API_TOKEN（或 ADMIN_API_TOKEN）。
+
+    未配置或过短时一律拒绝（503），避免无鉴权触发全量生成、消耗 DeepSeek 额度。
+    调用方通过 X-Internal-Token 头或 Authorization: Bearer 传入。
+    """
+    expected = os.getenv("INTERNAL_API_TOKEN") or os.getenv("ADMIN_API_TOKEN") or ""
+    if len(expected) < 16:
+        raise HTTPException(503, "内部任务令牌未配置，auto-generate 已禁用")
+    provided = x_internal_token or ""
+    if not provided and authorization and authorization.lower().startswith("bearer "):
+        provided = authorization[7:].strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(401, "内部任务令牌无效")
+
+
+MAX_AUTO_ATTEMPTS = 3
+
+
+@router.post("/auto-generate", dependencies=[Depends(require_internal_token)])
 def auto_generate_magazines(
     retry: bool = False,
     db: Session = Depends(get_db),
 ):
-    """自动为所有情侣生成上月月刊。retry=true 时重试失败的记录。"""
+    """自动为所有情侣生成上月月刊（需内部令牌）。retry=true 时重试失败记录，
+    但累计尝试达到 3 次后不再重试，retry 不能绕过上限。"""
     from datetime import datetime, timedelta
 
-    # 计算上个月的年月
     today = datetime.now()
     first_of_month = today.replace(day=1)
     last_month = first_of_month - timedelta(days=1)
@@ -116,10 +141,7 @@ def auto_generate_magazines(
     month_str = str(month).zfill(2)
 
     couples = db.query(Couple).all()
-    generated = 0
-    skipped = 0
-    retried = 0
-    errors = 0
+    generated = skipped = retried = errors = 0
 
     for couple in couples:
         existing = db.query(Magazine).filter(
@@ -128,29 +150,25 @@ def auto_generate_magazines(
             Magazine.month == month_str,
         ).first()
 
-        # 已成功生成 → 跳过
         if existing and existing.status == "success":
             skipped += 1
             continue
-
-        # 之前失败且不是重试模式 → 跳过
-        if existing and existing.status == "failed" and not retry:
+        attempts = (existing.generate_count or 0) if existing else 0
+        if existing and existing.status == "failed" and (not retry or attempts >= MAX_AUTO_ATTEMPTS):
             skipped += 1
             continue
 
         try:
-            # 如果有失败记录，先删除再重新生成
             if existing:
                 db.delete(existing)
                 db.commit()
-
             content = generate_magazine_content(db, couple, year, month)
             magazine = Magazine(
                 couple_id=couple.id,
                 year=year_str,
                 month=month_str,
                 content=content,
-                generate_count=1,
+                generate_count=attempts + 1,
                 status="success",
             )
             db.add(magazine)
@@ -161,14 +179,13 @@ def auto_generate_magazines(
         except Exception as e:
             logger.warning(f"Auto generate magazine failed for couple {couple.id}: {e}")
             db.rollback()
-            # 记录失败状态（不阻塞其他情侣）
             try:
                 failed = Magazine(
                     couple_id=couple.id,
                     year=year_str,
                     month=month_str,
                     content="生成失败",
-                    generate_count=0,
+                    generate_count=attempts + 1,
                     status="failed",
                 )
                 db.add(failed)

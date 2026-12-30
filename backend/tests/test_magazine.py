@@ -48,7 +48,7 @@ def test_generate_magazine(mock_generate, client, paired_headers):
 
 @patch("routers.magazine.generate_magazine_content")
 def test_generate_magazine_duplicate(mock_generate, client, paired_headers):
-    """测试重复生成月刊（支持重新生成）。"""
+    """测试重复生成月刊：已有成功记录时拒绝重复生成。"""
     # Mock AI 生成内容
     mock_generate.return_value = "测试内容"
 
@@ -60,13 +60,12 @@ def test_generate_magazine_duplicate(mock_generate, client, paired_headers):
     assert response1.status_code == 200
     id1 = response1.json()["id"]
 
-    # 第二次生成应该成功（重新生成）
+    # 第二次生成应被拒绝（本月已成功生成）
     response2 = client.post("/api/magazines/generate", headers=paired_headers, json={
         "year": "2026",
         "month": "05"
     })
-    assert response2.status_code == 200
-    id2 = response2.json()["id"]
+    assert response2.status_code == 400
 
     # 列表中应该只有一条记录
     response3 = client.get("/api/magazines", headers=paired_headers)
@@ -124,7 +123,7 @@ def test_get_magazine(mock_generate, client, paired_headers):
 
 @patch("routers.magazine.generate_magazine_content")
 def test_delete_magazine(mock_generate, client, paired_headers):
-    """测试删除月刊。"""
+    """测试删除月刊：已成功生成的月刊不可删除。"""
     # Mock AI 生成内容
     mock_generate.return_value = "测试内容"
 
@@ -135,11 +134,10 @@ def test_delete_magazine(mock_generate, client, paired_headers):
     })
     magazine_id = response1.json()["id"]
 
-    # 删除
+    # 已成功生成的月刊不可删除
     response2 = client.delete(f"/api/magazines/{magazine_id}", headers=paired_headers)
-    assert response2.status_code == 200
-    assert response2.json()["message"] == "已删除"
+    assert response2.status_code == 400
 
-    # 确认已删除
+    # 记录仍在
     response3 = client.get("/api/magazines", headers=paired_headers)
-    assert len(response3.json()) == 0
+    assert len(response3.json()) == 1

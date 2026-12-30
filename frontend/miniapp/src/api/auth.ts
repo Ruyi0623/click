@@ -33,9 +33,12 @@ export const authApi = {
   bindUsername: (data: { username: string; password: string; nickname?: string; birthday?: string }) =>
     request<{ message: string }>({ url: '/api/auth/bind-username', method: 'POST', data }),
 
-  // 绑定邮箱
-  bindEmail: (email: string) =>
-    request<{ message: string }>({ url: '/api/auth/bind-email', method: 'POST', data: { email } }),
+  // 绑定邮箱（两步：先向待绑定邮箱发验证码，再带码绑定）
+  sendBindEmailCode: (email: string) =>
+    request<{ message: string }>({ url: '/api/auth/bind-email/send-code', method: 'POST', data: { email } }),
+
+  bindEmail: (email: string, code: string) =>
+    request<{ message: string }>({ url: '/api/auth/bind-email', method: 'POST', data: { email, code } }),
 
   // 上传头像
   uploadAvatar: (filePath: string) =>

@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Float, DateTime, ForeignKey, Boolean
+from sqlalchemy import Column, String, Numeric, DateTime, ForeignKey, Boolean
 from database import Base
 
 
@@ -18,7 +18,7 @@ class Penalty(Base):
         nullable=False,
         default="money"
     )
-    amount = Column(Float, nullable=True)
+    amount = Column(Numeric(12, 2), nullable=True)
     action = Column(String(200), nullable=True)
     photo_url = Column(String(500), nullable=True)
     note = Column(String(500), nullable=True)

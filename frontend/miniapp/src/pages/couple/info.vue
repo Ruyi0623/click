@@ -99,7 +99,11 @@
       <view class="modal__content animate-slide-up">
         <text class="modal__title">绑定邮箱</text>
         <input class="modal__input" v-model="emailInput" placeholder="请输入邮箱地址" />
-        <button class="modal__btn" :disabled="!emailInput || emailLoading" @tap="handleBindEmail">
+        <button class="modal__btn" :disabled="!emailInput || emailCodeLoading" @tap="handleSendBindEmailCode">
+          {{ emailCodeLoading ? '发送中...' : '发送验证码' }}
+        </button>
+        <input class="modal__input" v-model="emailCodeInput" placeholder="请输入邮箱验证码" type="number" maxlength="6" />
+        <button class="modal__btn" :disabled="!emailInput || !emailCodeInput || emailLoading" @tap="handleBindEmail">
           {{ emailLoading ? '绑定中...' : '确认绑定' }}
         </button>
       </view>
@@ -171,7 +175,9 @@ const info = ref<CoupleInfo | null>(null)
 // 绑定邮箱
 const showBindEmail = ref(false)
 const emailInput = ref('')
+const emailCodeInput = ref('')
 const emailLoading = ref(false)
+const emailCodeLoading = ref(false)
 
 // 修改昵称
 const showEditNickname = ref(false)
@@ -270,15 +276,29 @@ const handleUpdateBirthday = async () => {
   }
 }
 
-// 绑定邮箱
-const handleBindEmail = async () => {
+// 绑定邮箱：先发验证码到待绑定邮箱，再带码绑定
+const handleSendBindEmailCode = async () => {
   if (!emailInput.value) return
+  emailCodeLoading.value = true
+  try {
+    await authApi.sendBindEmailCode(emailInput.value)
+    uni.showToast({ title: '验证码已发送', icon: 'success' })
+  } catch (e: any) {
+    uni.showToast({ title: e.message || '发送失败', icon: 'none' })
+  } finally {
+    emailCodeLoading.value = false
+  }
+}
+
+const handleBindEmail = async () => {
+  if (!emailInput.value || !emailCodeInput.value) return
   emailLoading.value = true
   try {
-    await authApi.bindEmail(emailInput.value)
+    await authApi.bindEmail(emailInput.value, emailCodeInput.value)
     await authStore.fetchUserInfo()
     showBindEmail.value = false
     emailInput.value = ''
+    emailCodeInput.value = ''
     uni.showToast({ title: '绑定成功', icon: 'success' })
   } catch (e: any) {
     uni.showToast({ title: e.message || '绑定失败', icon: 'none' })

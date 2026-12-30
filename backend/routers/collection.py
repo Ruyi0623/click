@@ -21,11 +21,24 @@ def get_couple_by_user(user_id: str, db: Session) -> Couple:
     return couple
 
 
+def _owned_photo(photo_id: str, couple_id: str, db: Session) -> Photo:
+    """校验照片属于当前情侣，否则 404（不泄露他人资源是否存在）。"""
+    photo = db.query(Photo).filter(
+        Photo.id == photo_id, Photo.couple_id == couple_id
+    ).first()
+    if not photo:
+        raise HTTPException(404, "照片不存在")
+    return photo
+
+
 def build_collection_out(collection: Collection, db: Session) -> CollectionOut:
     """构建合集输出，包含封面 URL 和照片数量。"""
     cover_photo_url = None
     if collection.cover_photo_id:
-        photo = db.query(Photo).filter(Photo.id == collection.cover_photo_id).first()
+        photo = db.query(Photo).filter(
+            Photo.id == collection.cover_photo_id,
+            Photo.couple_id == collection.couple_id,
+        ).first()
         if photo:
             base_url = os.getenv("UPLOAD_BASE_URL", "")
             cover_photo_url = f"{base_url}/{photo.thumbnail_key}" if photo.thumbnail_key else f"{base_url}/{photo.file_key}"
@@ -65,6 +78,8 @@ def create_collection(
 ):
     """创建新合集。"""
     couple = get_couple_by_user(current_user.id, db)
+    if body.cover_photo_id:
+        _owned_photo(body.cover_photo_id, couple.id, db)
     collection = Collection(
         couple_id=couple.id,
         name=body.name,
@@ -95,12 +110,17 @@ def update_collection(
     if body.name is not None:
         collection.name = body.name
     if body.cover_photo_id is not None:
-        # 清除旧封面照片的合集关联，使其回到未分组
+        if body.cover_photo_id:
+            _owned_photo(body.cover_photo_id, couple.id, db)
+        # 清除旧封面照片的合集关联，使其回到未分组（仅限本情侣的照片）
         if collection.cover_photo_id and collection.cover_photo_id != body.cover_photo_id:
-            old_cover = db.query(Photo).filter(Photo.id == collection.cover_photo_id).first()
+            old_cover = db.query(Photo).filter(
+                Photo.id == collection.cover_photo_id,
+                Photo.couple_id == couple.id,
+            ).first()
             if old_cover:
                 old_cover.collection_id = None
-        collection.cover_photo_id = body.cover_photo_id
+        collection.cover_photo_id = body.cover_photo_id or None
     db.commit()
     db.refresh(collection)
     return build_collection_out(collection, db)
@@ -129,13 +149,19 @@ def delete_collection(
     try:
         from sqlalchemy import text
 
-        # 查询合集内所有照片
-        photos = db.query(Photo).filter(Photo.collection_id == collection_id).all()
+        # 查询合集内所有照片（仅限本情侣，防止跨情侣删除）
+        photos = db.query(Photo).filter(
+            Photo.collection_id == collection_id,
+            Photo.couple_id == couple.id,
+        ).all()
 
-        # 查询封面照片（可能不属于这个合集）
+        # 查询封面照片（可能不属于这个合集，但必须属于本情侣才删除）
         cover_photo = None
         if collection.cover_photo_id:
-            cover_photo = db.query(Photo).filter(Photo.id == collection.cover_photo_id).first()
+            cover_photo = db.query(Photo).filter(
+                Photo.id == collection.cover_photo_id,
+                Photo.couple_id == couple.id,
+            ).first()
             # 如果封面照片不在合集照片列表中，单独加入
             if cover_photo and cover_photo not in photos:
                 photos.append(cover_photo)
@@ -158,7 +184,7 @@ def delete_collection(
         db.execute(text("UPDATE collections SET cover_photo_id = NULL WHERE id = :cid"), {"cid": collection_id})
         # 2. 删除所有相关照片（包括封面照片）
         if photo_ids:
-            db.execute(text("DELETE FROM photos WHERE id IN :ids"), {"ids": tuple(photo_ids)})
+            db.execute(text("DELETE FROM photos WHERE id IN :ids AND couple_id = :cid2"), {"ids": tuple(photo_ids), "cid2": couple.id})
         # 3. 删除合集
         db.execute(text("DELETE FROM collections WHERE id = :cid"), {"cid": collection_id})
         db.commit()

@@ -10,10 +10,12 @@ from alembic import context
 # access to the values within the .ini file in use.
 config = context.config
 
-# 优先使用环境变量 DATABASE_URL，否则用 alembic.ini 里的配置
+# 连接串只从环境变量 DATABASE_URL 读取，不使用 alembic.ini 中的默认值
 database_url = os.getenv("DATABASE_URL")
 if database_url:
     config.set_main_option("sqlalchemy.url", database_url)
+else:
+    raise RuntimeError("DATABASE_URL 未配置：alembic 迁移需要通过环境变量提供数据库连接串")
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

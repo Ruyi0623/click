@@ -5,19 +5,24 @@ services:
     container_name: click_mysql
     restart: always
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root123}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 文件中设置 MYSQL_ROOT_PASSWORD（无默认值）}
       MYSQL_DATABASE: click_app
       MYSQL_CHARACTER_SET_SERVER: utf8mb4
       MYSQL_COLLATION_SERVER: utf8mb4_unicode_ci
-    # 不映射到主机，避免与服务器已有 MySQL 冲突
-    # 应用通过 Docker 内部网络 mysql:3306 连接
+    # 不映射到主机，应用通过 Docker 内部网络 mysql:3306 连接
     expose:
       - "3306"
     volumes:
       - mysql_data:/var/lib/mysql
     command: --default-authentication-plugin=mysql_native_password
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p\"$$MYSQL_ROOT_PASSWORD\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
 
-  # Redis 缓存
+  # Redis 缓存（仅容器内网可达，未设密码；如需加固请同时改 REDIS_URL）
   redis:
     image: redis:7-alpine
     container_name: click_redis
@@ -26,29 +31,38 @@ services:
       - "6379"
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
-  # FastAPI 应用
+  # FastAPI 应用（只在容器内网暴露，经 Nginx 访问，不再映射主机 8000 端口）
   app:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: click_app
     restart: always
-    ports:
-      - "8000:8000"
+    expose:
+      - "8000"
     environment:
-      - DATABASE_URL=mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-root123}@mysql:3306/click_app
+      - APP_ENV=production
+      - DEV_MODE=false
+      - TRUST_PROXY_HEADERS=true
+      - DATABASE_URL=mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:?请在 .env 文件中设置 MYSQL_ROOT_PASSWORD}@mysql:3306/click_app
       - REDIS_URL=redis://redis:6379
       - JWT_SECRET=${JWT_SECRET:?请在 .env 文件中设置 JWT_SECRET}
       - JWT_EXPIRE_DAYS=7
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
       - UPLOAD_DIR=./uploads
       - UPLOAD_BASE_URL=${UPLOAD_BASE_URL:-https://localhost:8000/uploads}
-      - SMTP_HOST=${SMTP_HOST}
+      - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-465}
-      - SMTP_USER=${SMTP_USER}
-      - SMTP_PASSWORD=${SMTP_PASSWORD}
-      - SMTP_FROM=${SMTP_FROM}
-      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
       - CORS_ORIGINS=${CORS_ORIGINS:-}
       - DEBUG_MODE=${DEBUG_MODE:-false}
       - WECHAT_APPID=${WECHAT_APPID:-}
@@ -56,10 +70,18 @@ services:
     volumes:
       - upload_data:/app/uploads
     depends_on:
-      - mysql
-      - redis
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
-  # Nginx 反向代理
+  # Nginx 反向代理（唯一对外入口；HTTPS 需配置证书，见 nginx/nginx.conf 注释）
   nginx:
     image: nginx:alpine
     container_name: click_nginx
@@ -72,7 +94,8 @@ services:
       - ./nginx/ssl:/etc/nginx/ssl
       - upload_data:/var/www/uploads
     depends_on:
-      - app
+      app:
+        condition: service_healthy
 
 volumes:
   mysql_data:

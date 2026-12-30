@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -107,9 +108,9 @@ def get_monthly_stats(
     total = sum(t.amount for t in transactions)
 
     # 按分类统计
-    cat_map: dict[str, float] = {}
+    cat_map: dict[str, Decimal] = {}
     for t in transactions:
-        cat_map[t.category] = cat_map.get(t.category, 0) + t.amount
+        cat_map[t.category] = cat_map.get(t.category, Decimal('0')) + t.amount
 
     categories = []
     for cat, amt in sorted(cat_map.items(), key=lambda x: -x[1]):
@@ -129,8 +130,8 @@ def get_monthly_stats(
     # 按用户统计（根据分摊方式计算实际承担金额）
     user1 = db.query(User).filter(User.id == couple.user1_id).first()
     user2 = db.query(User).filter(User.id == couple.user2_id).first()
-    user1_total = 0.0
-    user2_total = 0.0
+    user1_total = Decimal('0')
+    user2_total = Decimal('0')
     for t in transactions:
         if t.split_type == "equal":
             user1_total += t.amount / 2
@@ -147,7 +148,7 @@ def get_monthly_stats(
                 user1_total += t.amount
         elif t.split_type == "custom":
             # custom_amount 是对方承担的金额，付款人承担剩余部分
-            other_amt = t.custom_amount or 0
+            other_amt = t.custom_amount or Decimal('0')
             payer_amt = t.amount - other_amt
             if t.paid_by == couple.user1_id:
                 user1_total += payer_amt

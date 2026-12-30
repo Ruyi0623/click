@@ -9,7 +9,12 @@ load_dotenv()
 from routers import auth_router, couple_router, anniversary_router, photo_router, wish_router, mood_router, message_router, magazine_router, fund_router, transaction_router, penalty_router, footprint_router, capsule_router, collection_router, diary_router
 
 # 生产环境关闭文档（通过环境变量控制）
-DEBUG_MODE = os.getenv("DEBUG_MODE", "false").lower() == "true"
+_APP_ENV = os.getenv("APP_ENV", "").strip().lower()
+# 生产环境强制关闭 API 文档，即使误设 DEBUG_MODE=true 也不暴露
+DEBUG_MODE = (
+    os.getenv("DEBUG_MODE", "false").lower() == "true"
+    and _APP_ENV not in {"production", "prod"}
+)
 
 app = FastAPI(
     title="咔哒 API",
