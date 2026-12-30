@@ -1,32 +1,47 @@
 import os
+import tempfile
+
+# 必须在导入应用模块之前设置测试环境：
+# - APP_ENV=test 是 DEV_MODE 固定验证码生效的前提（生产拦截的二次校验）
+# - DATABASE_URL/JWT_SECRET 不再有代码内默认值，测试显式提供
+os.environ.setdefault("APP_ENV", "test")
+os.environ["DEV_MODE"] = "true"
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test.db")
+os.environ.setdefault("JWT_SECRET", "test-only-jwt-secret-not-for-production-0123456789")
+os.environ.setdefault("INTERNAL_API_TOKEN", "test-internal-token-0123456789")
+os.environ.setdefault("UPLOAD_DIR", tempfile.mkdtemp(prefix="click-test-uploads-"))
+
+import fakeredis
 import pytest
-import redis
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
-# 设置测试模式
-os.environ["DEV_MODE"] = "true"
-
-from database import Base, get_db
+import database
+import services.sms as sms_service
+import utils.rate_limit as rate_limit_module
+from database import Base, get_db, get_redis
 from main import app
 
-# 使用 SQLite 作为测试数据库
-TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "sqlite:///./test.db")
-
-engine = create_engine(TEST_DATABASE_URL, connect_args={"check_same_thread": False})
+# 内存 SQLite + fakeredis：干净环境可直接跑，不依赖本机 MySQL/Redis，
+# 也不会 flushdb 误清真实 Redis。
+engine = create_engine(
+    "sqlite://",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-# Redis 连接
-redis_client = redis.Redis(host="localhost", port=6379, db=0)
+fake_redis = fakeredis.FakeRedis(decode_responses=True)
+database.redis_client = fake_redis
+sms_service.redis_client = fake_redis
+rate_limit_module.redis_client = fake_redis
 
 
 @pytest.fixture(scope="function")
 def db():
-    """创建测试数据库会话。"""
-    # 清除 Redis 数据
-    redis_client.flushdb()
-
+    fake_redis.flushall()
     Base.metadata.create_all(bind=engine)
     session = TestingSessionLocal()
     try:
@@ -38,14 +53,11 @@ def db():
 
 @pytest.fixture(scope="function")
 def client(db):
-    """创建测试客户端。"""
     def override_get_db():
-        try:
-            yield db
-        finally:
-            pass
+        yield db
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_redis] = lambda: fake_redis
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
@@ -53,14 +65,9 @@ def client(db):
 
 @pytest.fixture
 def auth_headers(client):
-    """创建已认证用户的 headers。"""
-    # 发送验证码
     response = client.post("/api/auth/send-code", json={"phone": "13800138000"})
     assert response.status_code == 200
-
-    # 登录
     response = client.post("/api/auth/login", json={"phone": "13800138000", "code": "123456"})
     assert response.status_code == 200
     token = response.json()["access_token"]
-
     return {"Authorization": f"Bearer {token}"}

@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pydantic import BaseModel, Field
 from datetime import date as Date
 from typing import Optional
@@ -27,5 +28,5 @@ class CoupleInfo(BaseModel):
 
 
 class BudgetUpdate(BaseModel):
-    monthly_budget: float = Field(..., gt=0)
+    monthly_budget: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
     month: Optional[str] = None  # 格式 "2026-06"，不传则设置全局默认

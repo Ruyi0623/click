@@ -1,6 +1,6 @@
 import secrets
 from datetime import date, datetime
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from typing import Optional
 from database import get_db, get_redis
@@ -22,6 +22,7 @@ from models.diary import Diary, DiaryPhoto, DiaryLike, DiaryComment
 from models.couple import MonthlyBudget
 from schemas.couple import GenerateCodeResponse, ConfirmPairRequest, CoupleInfo, BudgetUpdate
 from auth import get_current_user
+from utils.rate_limit import check_rate_limit, client_ip
 
 router = APIRouter(prefix="/couple", tags=["配对"])
 
@@ -34,11 +35,14 @@ def get_couple_by_user(user_id: str, db: Session) -> Optional[Couple]:
 
 @router.post("/generate", response_model=GenerateCodeResponse)
 def generate_code(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     redis=Depends(get_redis),
 ):
     """生成配对码。"""
+    check_rate_limit(f"pair-generate:user:{current_user.id}", 10, 600,
+                     "生成配对码过于频繁，请稍后再试")
     if get_couple_by_user(current_user.id, db):
         raise HTTPException(400, "你已有伴侣，请先解除配对")
 
@@ -56,11 +60,16 @@ def generate_code(
 @router.post("/confirm")
 def confirm_pair(
     body: ConfirmPairRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     redis=Depends(get_redis),
 ):
-    """输入配对码确认配对。"""
+    """输入配对码确认配对（限频：单用户 10 分钟 10 次、单 IP 10 分钟 30 次）。"""
+    check_rate_limit(f"pair-confirm:user:{current_user.id}", 10, 600,
+                     "配对尝试次数过多，请稍后再试")
+    check_rate_limit(f"pair-confirm:ip:{client_ip(request)}", 30, 600,
+                     "配对尝试次数过多，请稍后再试")
     partner_id = redis.getdel(f"pair:{body.code}")
     if not partner_id:
         raise HTTPException(400, "配对码无效或已过期")

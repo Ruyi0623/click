@@ -17,6 +17,16 @@ class MovePhotoRequest(BaseModel):
 router = APIRouter(prefix="/photos", tags=["相册"])
 
 
+def _owned_collection(collection_id: str, couple_id: str, db: Session):
+    from models.collection import Collection
+    collection = db.query(Collection).filter(
+        Collection.id == collection_id, Collection.couple_id == couple_id
+    ).first()
+    if not collection:
+        raise HTTPException(404, "合集不存在")
+    return collection
+
+
 def get_couple(user_id: str, db: Session) -> Couple:
     couple = db.query(Couple).filter(
         (Couple.user1_id == user_id) | (Couple.user2_id == user_id)
@@ -41,10 +51,10 @@ def list_photos(
         if collection_id == "ungrouped":
             query = query.filter(Photo.collection_id.is_(None))
         else:
+            collection = _owned_collection(collection_id, couple.id, db)
             query = query.filter(Photo.collection_id == collection_id)
             # 排除封面照片
-            collection = db.query(Collection).filter(Collection.id == collection_id).first()
-            if collection and collection.cover_photo_id:
+            if collection.cover_photo_id:
                 query = query.filter(Photo.id != collection.cover_photo_id)
     photos = query.order_by(Photo.created_at.desc()).all()
 
@@ -78,6 +88,8 @@ async def upload_photo(
         raise HTTPException(400, "只支持图片文件")
 
     couple = get_couple(current_user.id, db)
+    if collection_id:
+        _owned_collection(collection_id, couple.id, db)
     try:
         info = await save_upload_file(file, couple.id)
     except ValueError as e:
@@ -152,6 +164,8 @@ def move_photo(
     ).first()
     if not photo:
         raise HTTPException(404, "照片不存在")
+    if body.collection_id:
+        _owned_collection(body.collection_id, couple.id, db)
 
     photo.collection_id = body.collection_id
     db.commit()

@@ -1,4 +1,5 @@
 import os
+from decimal import Decimal
 from datetime import datetime, date
 from typing import Optional
 from sqlalchemy.orm import Session
@@ -78,7 +79,7 @@ def collect_monthly_data(db: Session, couple: Couple, year: int, month: int) -> 
     # 消费分类统计
     category_stats = {}
     for t in transactions:
-        category_stats[t.category] = category_stats.get(t.category, 0) + t.amount
+        category_stats[t.category] = category_stats.get(t.category, Decimal('0')) + t.amount
 
     # 罚单
     penalties = db.query(Penalty).filter(
@@ -108,14 +109,19 @@ def collect_monthly_data(db: Session, couple: Couple, year: int, month: int) -> 
         Footprint.visited_at < end_date,
     ).all()
 
-    # 时光胶囊
-    capsules = db.query(Capsule).filter(
+    # 时光胶囊：只把已开启胶囊的内容放入 prompt。
+    # 未开启胶囊是私密内容，绝不发送给第三方 AI（DeepSeek），仅统计数量。
+    capsule_total = db.query(Capsule).filter(
         Capsule.couple_id == couple.id,
         Capsule.created_at >= start_dt,
         Capsule.created_at < end_dt,
+    ).count()
+    opened_capsules = db.query(Capsule).filter(
+        Capsule.couple_id == couple.id,
+        Capsule.created_at >= start_dt,
+        Capsule.created_at < end_dt,
+        Capsule.is_opened.is_(True),
     ).all()
-
-    opened_capsules = [c for c in capsules if c.is_opened]
 
     # 心情统计
     mood_stats = {}
@@ -149,11 +155,11 @@ def collect_monthly_data(db: Session, couple: Couple, year: int, month: int) -> 
         "total_withdrawn": round(total_withdrawn, 2),
         "footprint_count": len(footprints),
         "footprint_names": [fp.name for fp in footprints],
-        "capsule_count": len(capsules),
+        "capsule_count": capsule_total,
         "capsule_opened": len(opened_capsules),
         "capsules": [
-            {"content": c.content[:100], "is_opened": c.is_opened, "open_at": str(c.open_at)}
-            for c in capsules
+            {"content": c.content[:100], "is_opened": True, "open_at": str(c.open_at)}
+            for c in opened_capsules
         ],
     }
 
@@ -225,7 +231,7 @@ def build_prompt(user1: User, user2: User, data: dict, year: int, month: int) ->
 - 消费分析（谁是剁手王，钱花在哪了）
 - 罚单播报（谁被罚最多，最离谱的罚单原因）
 - 基金动态（存钱还是取钱，目标进度如何）
-- 足迹与胶囊：如果有足迹，点评去了哪里；如果有未开启的胶囊，提醒开启时间
+- 足迹与胶囊：如果有足迹，点评去了哪里；未开启胶囊只有数量、没有内容，不要猜测其内容
 
 ### 3. 恋爱大赏
 根据本月数据颁发有趣的虚拟奖项，如"最佳外卖辩护律师奖"、"剁手冠军"、"罚单收割机"、"足迹探险家"等。

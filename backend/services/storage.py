@@ -1,66 +1,90 @@
+"""图片上传存储：相册与头像共用同一套校验。
+
+校验要点：大小上限、Pillow 内容验证、按真实图片格式（而非用户文件名）
+决定扩展名、UUID 安全文件名、重编码去除 EXIF（含定位信息）。
+"""
 import os
 import uuid
-import shutil
+from io import BytesIO
 from pathlib import Path
-from PIL import Image
+
 from fastapi import UploadFile
+from PIL import Image, ImageOps
 
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "./uploads")
 UPLOAD_BASE_URL = os.getenv("UPLOAD_BASE_URL", "http://localhost:8000/uploads")
-MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
+MAX_FILE_SIZE = 10 * 1024 * 1024  # 相册 10MB
+MAX_AVATAR_SIZE = 5 * 1024 * 1024  # 头像 5MB
 
-# 允许的图片扩展名白名单
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic"}
+# Pillow 识别出的真实格式 -> 安全扩展名
+FORMAT_EXTENSIONS = {
+    "JPEG": ".jpg",
+    "PNG": ".png",
+    "GIF": ".gif",
+    "WEBP": ".webp",
+    "BMP": ".bmp",
+}
+AVATAR_FORMATS = {"JPEG", "PNG", "GIF", "WEBP"}
 
 Path(UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
 
 
-async def save_upload_file(file: UploadFile, couple_id: str) -> dict:
-    """保存上传的图片，生成缩略图，返回文件信息。"""
-    ext = Path(file.filename).suffix.lower() if file.filename else ".jpg"
-
-    # 校验扩展名
-    if ext not in ALLOWED_EXTENSIONS:
-        raise ValueError(f"不支持的文件类型: {ext}，允许: {', '.join(ALLOWED_EXTENSIONS)}")
-
-    # 读取文件内容
-    content = await file.read()
-
-    # 校验文件大小
-    if len(content) > MAX_FILE_SIZE:
-        raise ValueError(f"文件大小超过限制（最大 {MAX_FILE_SIZE // 1024 // 1024}MB）")
-
-    # 校验文件内容是否为有效图片（使用 Pillow 验证）
+def _validate_and_reencode(content: bytes, max_size: int,
+                           allowed_formats: set) -> tuple[bytes, str, int, int]:
+    """校验图片并重编码（去 EXIF），返回 (字节, 扩展名, 宽, 高)。"""
+    if len(content) > max_size:
+        raise ValueError(f"文件大小超过限制（最大 {max_size // 1024 // 1024}MB）")
+    if not content:
+        raise ValueError("文件为空")
     try:
-        from io import BytesIO
+        probe = Image.open(BytesIO(content))
+        probe.verify()
         img = Image.open(BytesIO(content))
-        img.verify()  # 验证图片完整性
-        # verify() 后需要重新打开才能获取尺寸
-        img = Image.open(BytesIO(content))
-        width, height = img.size
+        img.load()
     except Exception:
         raise ValueError("文件内容不是有效的图片格式")
+    fmt = (img.format or "").upper()
+    if fmt not in allowed_formats:
+        raise ValueError(f"不支持的图片格式: {fmt or '未知'}")
+    # 按 EXIF 方向摆正后重编码，不携带 EXIF/定位等元数据
+    img = ImageOps.exif_transpose(img)
+    width, height = img.size
+    out = BytesIO()
+    if fmt == "JPEG":
+        img.convert("RGB").save(out, format="JPEG", quality=90)
+    elif fmt == "GIF":
+        img.save(out, format="GIF")
+    elif fmt == "WEBP":
+        img.save(out, format="WEBP", quality=90)
+    elif fmt == "BMP":
+        img.save(out, format="BMP")
+    else:  # PNG
+        img.save(out, format="PNG")
+    return out.getvalue(), FORMAT_EXTENSIONS[fmt], width, height
 
+
+async def save_upload_file(file: UploadFile, couple_id: str) -> dict:
+    """保存上传的图片，生成缩略图，返回文件信息。"""
+    content = await file.read(MAX_FILE_SIZE + 1)
+    data, ext, width, height = _validate_and_reencode(
+        content, MAX_FILE_SIZE, set(FORMAT_EXTENSIONS)
+    )
     filename = f"{uuid.uuid4().hex}{ext}"
     thumb_filename = f"{uuid.uuid4().hex}_thumb{ext}"
-
-    # 按 couple_id 分目录存储
     couple_dir = Path(UPLOAD_DIR) / couple_id
     couple_dir.mkdir(parents=True, exist_ok=True)
-
     file_path = couple_dir / filename
     thumb_path = couple_dir / thumb_filename
+    file_path.write_bytes(data)
 
-    # 保存原图
-    with open(file_path, "wb") as f:
-        f.write(content)
-
-    # 生成缩略图
     thumb_key = None
     try:
-        with Image.open(file_path) as img:
+        with Image.open(BytesIO(data)) as img:
             img.thumbnail((400, 400))
-            img.save(thumb_path)
+            if img.format == "JPEG" or ext == ".jpg":
+                img.convert("RGB").save(thumb_path, format="JPEG", quality=85)
+            else:
+                img.save(thumb_path)
             thumb_key = f"{couple_id}/{thumb_filename}"
     except Exception:
         thumb_filename = None
@@ -75,8 +99,24 @@ async def save_upload_file(file: UploadFile, couple_id: str) -> dict:
     }
 
 
+async def save_avatar_file(file: UploadFile, user_id: str) -> str:
+    """保存头像（与相册相同的校验），返回头像文件名。"""
+    content = await file.read(MAX_AVATAR_SIZE + 1)
+    data, ext, _w, _h = _validate_and_reencode(content, MAX_AVATAR_SIZE, AVATAR_FORMATS)
+    # user_id 来自 JWT 对应数据库记录，仍做字符过滤避免路径拼接风险
+    safe_user = "".join(c for c in user_id if c.isalnum() or c in "-_")
+    filename = f"avatar_{safe_user}_{uuid.uuid4().hex[:12]}{ext}"
+    avatars_dir = Path(UPLOAD_DIR) / "avatars"
+    avatars_dir.mkdir(parents=True, exist_ok=True)
+    (avatars_dir / filename).write_bytes(data)
+    return filename
+
+
 def delete_file(file_key: str):
-    """删除文件。"""
-    file_path = Path(UPLOAD_DIR) / file_key
-    if file_path.exists():
+    """删除文件（限制在 UPLOAD_DIR 内，防止路径穿越）。"""
+    base = Path(UPLOAD_DIR).resolve()
+    file_path = (base / file_key).resolve()
+    if base not in file_path.parents and file_path != base:
+        return
+    if file_path.exists() and file_path.is_file():
         file_path.unlink()

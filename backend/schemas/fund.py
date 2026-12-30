@@ -1,11 +1,12 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Optional
 from pydantic import BaseModel, Field
 
 
 class FundCreate(BaseModel):
     name: str
-    target_amount: float = Field(..., gt=0)
+    target_amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
     icon: str = "tabler:target"
 
 
@@ -23,7 +24,7 @@ class FundOut(BaseModel):
 
 
 class FundContributionCreate(BaseModel):
-    amount: float = Field(..., gt=0)
+    amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
     type: str = "deposit"
     note: Optional[str] = None
 

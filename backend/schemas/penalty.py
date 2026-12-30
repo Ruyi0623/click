@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Optional
 from pydantic import BaseModel, Field
 
@@ -7,7 +8,7 @@ class PenaltyCreate(BaseModel):
     offender_id: str
     reason: str
     penalty_type: str = "money"
-    amount: Optional[float] = Field(None, ge=0)
+    amount: Optional[Decimal] = Field(None, ge=0, max_digits=12, decimal_places=2)
     action: Optional[str] = None
     photo_url: Optional[str] = None
     note: Optional[str] = None
